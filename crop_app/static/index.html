@@ -115,6 +115,25 @@
   .history-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .count { font-size: 13px; color: var(--muted); }
 
+  /* ---------- login + roles ---------- */
+  .hidden { display: none !important; }
+  .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  .userbar { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,.12);
+             border: 1px solid rgba(255,255,255,.18); padding: 6px 8px 6px 14px; border-radius: 999px; font-size: 14px; }
+  .role { background: rgba(255,255,255,.2); padding: 2px 9px; border-radius: 999px; font-size: 12px; text-transform: capitalize; }
+  .userbar button { padding: 6px 12px; font-size: 13px; background: var(--white); color: var(--green-900); }
+  .auth { max-width: 440px; width: 100%; margin: 0 auto; }
+  .tabs { display: flex; gap: 6px; background: var(--green-50); padding: 4px; border-radius: 10px; margin-bottom: 18px; }
+  .tabs button { flex: 1; justify-content: center; background: transparent; color: var(--muted); padding: 9px; }
+  .tabs button.active { background: var(--white); color: var(--green-700); box-shadow: var(--shadow); }
+  .auth label { margin-top: 12px; }
+  .btn-sm { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+  .btn-edit { background: var(--green-50); color: var(--green-700); border: 1px solid var(--line); }
+  .btn-del { background: var(--red-bg); color: var(--red); }
+  td.actions { white-space: nowrap; }
+  td.actions button + button { margin-left: 6px; }
+  .editing { background: var(--amber-bg); color: var(--amber); padding: 8px 12px; border-radius: 10px; font-size: 13.5px; margin-top: 14px; }
+
   footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 8px 24px 32px; }
   footer a { color: var(--green-700); }
 </style>
@@ -123,7 +142,11 @@
 
 <header>
   <div class="hero">
-    <div class="eyebrow">Machine learning · FastAPI</div>
+    <div class="hero-top">
+      <div class="eyebrow">Machine learning · FastAPI</div>
+      <div id="userBar" class="userbar hidden">👤 <b id="uName"></b> <span class="role" id="uRole"></span>
+        <button id="logoutBtn" type="button">Log out</button></div>
+    </div>
     <h1>🌾 Crop Yield Predictor</h1>
     <p>Estimate how many tonnes per hectare a crop will yield, from the country, crop, year, harvested area and temperature change.</p>
     <div class="chips">
@@ -136,6 +159,26 @@
 </header>
 
 <main>
+  <!-- ========== 0. Login / Register ========== -->
+  <section class="card auth" id="authCard">
+    <div class="card-head">
+      <div class="step">🔒</div>
+      <div><h2>Welcome</h2><p class="sub">Log in or create an account to make predictions.</p></div>
+    </div>
+    <div class="tabs">
+      <button type="button" id="tabLogin" class="active">Log in</button>
+      <button type="button" id="tabRegister">Register</button>
+    </div>
+    <form id="authForm">
+      <label>Username <input id="username" autocomplete="username" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_]+"></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" required minlength="6"></label>
+      <p class="hint" id="authHint">Letters, numbers and _ only. Password at least 6 characters.</p>
+      <div class="actions"><button type="submit" id="authBtn" class="btn-primary"><span class="spinner"></span><span id="authBtnText">Log in</span></button></div>
+    </form>
+    <div id="authMsg" class="msg"></div>
+  </section>
+
+  <div id="appArea" class="hidden" style="display:grid; gap:20px">
   <!-- ========== 1. Single prediction ========== -->
   <div class="two">
     <section class="card">
@@ -163,8 +206,10 @@
             <label>Sep–Nov <input id="temp_change_son_c" type="number" step="any" value="1.2" required></label>
           </div>
         </fieldset>
+        <div id="editNote" class="editing hidden"></div>
         <div class="actions">
-          <button type="submit" id="predictBtn" class="btn-primary"><span class="spinner"></span>Predict yield</button>
+          <button type="submit" id="predictBtn" class="btn-primary"><span class="spinner"></span><span id="predictBtnText">Predict yield</span></button>
+          <button type="button" id="cancelEditBtn" class="btn-ghost hidden">Cancel edit</button>
         </div>
       </form>
       <div id="predictMsg" class="msg"></div>
@@ -220,7 +265,7 @@
     <div class="history-head">
       <div class="card-head" style="margin:0">
         <div class="step">3</div>
-        <div><h2>Prediction history</h2><p class="sub">Read from the SQLite database.</p></div>
+        <div><h2>Prediction history</h2><p class="sub" id="historySub">Your saved predictions, read from the SQLite database.</p></div>
       </div>
       <div style="display:flex; gap:10px; align-items:center">
         <span class="count" id="historyCount"></span>
@@ -229,6 +274,25 @@
     </div>
     <div id="historyTable"></div>
   </section>
+
+  <!-- ========== 4. Uploads ========== -->
+  <section class="card">
+    <div class="card-head">
+      <div class="step">4</div>
+      <div><h2>CSV uploads</h2><p class="sub">Deleting an upload also deletes all its predictions (foreign key, ON DELETE CASCADE).</p></div>
+    </div>
+    <div id="uploadsTable"></div>
+  </section>
+
+  <!-- ========== 5. Users (admin only) ========== -->
+  <section class="card hidden" id="usersCard">
+    <div class="card-head">
+      <div class="step">★</div>
+      <div><h2>Users</h2><p class="sub">Admin only. Everyone registered and how many predictions they made.</p></div>
+    </div>
+    <div id="usersTable"></div>
+  </section>
+  </div>
 </main>
 
 <footer>Crop Yield Predictor · FastAPI + scikit-learn · <a href="/docs">API docs</a></footer>
@@ -238,6 +302,11 @@ const FIELDS = ["year", "area_harvested_ha", "temp_change_annual_c", "temp_chang
                 "temp_change_mam_c", "temp_change_jja_c", "temp_change_son_c"];
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 0) => Number(n).toLocaleString("en-IN", { maximumFractionDigits: d });
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let me = null;            // logged-in user {username, role}
+let editId = null;        // id of the prediction being edited (null = new prediction)
+let historyRows = [];
 
 function show(el, text, kind) {
   el.className = `msg show ${kind}`;
@@ -246,39 +315,112 @@ function show(el, text, kind) {
 function hide(el) { el.className = el.className.replace(" show", ""); el.innerHTML = ""; }
 function busy(btn, on) { btn.disabled = on; btn.classList.toggle("loading", on); }
 
+// ---------- every API call goes through here: adds the login token ----------
+async function api(path, options = {}) {
+  const token = localStorage.getItem("token");
+  options.headers = { ...(options.headers || {}) };
+  if (token) options.headers["Authorization"] = `Bearer ${token}`;
+  const res = await fetch(path, options);
+  if (res.status === 401 && token) { logout(false); }     // token expired -> back to login
+  return res;
+}
+
 // turn an API error into readable text
 async function readError(res) {
   const body = await res.json().catch(() => ({}));
-  if (Array.isArray(body.detail)) return body.detail.map(d => `${d.loc.at(-1)}: ${d.msg}`).join(", ");
-  return body.detail || `Error ${res.status}`;
+  if (Array.isArray(body.detail)) return body.detail.map(d => `${esc(d.loc.at(-1))}: ${esc(d.msg)}`).join(", ");
+  return esc(body.detail || `Error ${res.status}`);
 }
 
-// build an HTML table from a list of objects
-function makeTable(rows, cols) {
+// build an HTML table from a list of objects (all values escaped)
+function makeTable(rows, cols, actions) {
   if (!rows.length) return "<p class='hint' style='margin-top:14px'>No rows yet.</p>";
-  const head = cols.map(c => `<th class="${c.num ? "num" : ""}">${c.label}</th>`).join("");
+  const head = cols.map(c => `<th class="${c.num ? "num" : ""}">${c.label}</th>`).join("") + (actions ? "<th></th>" : "");
   const body = rows.map(r => "<tr>" + cols.map(c => {
     let v = r[c.key];
-    if (c.key === "source") v = `<span class="badge ${v}">${v}</span>`;
+    if (c.key === "source") v = `<span class="badge ${esc(v)}">${esc(v)}</span>`;
     else if (c.num && v != null) v = fmt(v, c.dec ?? 0);
+    else v = esc(v);
     return `<td class="${c.num ? "num" : ""}">${v ?? ""}</td>`;
-  }).join("") + "</tr>").join("");
+  }).join("") + (actions ? `<td class="actions">${actions(r)}</td>` : "") + "</tr>").join("");
   return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+// ================= login / register =================
+let authMode = "login";
+function setMode(mode) {
+  authMode = mode;
+  $("tabLogin").classList.toggle("active", mode === "login");
+  $("tabRegister").classList.toggle("active", mode === "register");
+  $("authBtnText").textContent = mode === "login" ? "Log in" : "Create account";
+  $("password").autocomplete = mode === "login" ? "current-password" : "new-password";
+  hide($("authMsg"));
+}
+$("tabLogin").addEventListener("click", () => setMode("login"));
+$("tabRegister").addEventListener("click", () => setMode("register"));
+
+$("authForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  hide($("authMsg"));
+  busy($("authBtn"), true);
+  const res = await fetch(`/${authMode}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: $("username").value.trim(), password: $("password").value }),
+  });
+  busy($("authBtn"), false);
+  if (!res.ok) { show($("authMsg"), await readError(res), "err"); return; }
+  const d = await res.json();
+  localStorage.setItem("token", d.token);
+  $("password").value = "";
+  enterApp({ username: d.username, role: d.role });
+});
+
+function enterApp(user) {
+  me = user;
+  $("authCard").classList.add("hidden");
+  $("appArea").classList.remove("hidden");
+  $("userBar").classList.remove("hidden");
+  $("uName").textContent = user.username;
+  $("uRole").textContent = user.role;
+  const admin = user.role === "admin";
+  $("usersCard").classList.toggle("hidden", !admin);
+  $("historySub").textContent = admin ? "Admin view: everyone's predictions, read from the SQLite database."
+                                      : "Your saved predictions, read from the SQLite database.";
+  loadHistory(); loadUploads(); if (admin) loadUsers();
+}
+
+async function logout(callServer = true) {
+  if (callServer) await api("/logout", { method: "POST" }).catch(() => {});
+  localStorage.removeItem("token");
+  me = null;
+  cancelEdit();
+  $("appArea").classList.add("hidden");
+  $("userBar").classList.add("hidden");
+  $("authCard").classList.remove("hidden");
+}
+$("logoutBtn").addEventListener("click", () => logout());
+
+// on page load: if we still have a token, check it is valid
+async function checkLogin() {
+  if (!localStorage.getItem("token")) return;
+  const res = await api("/me");
+  if (res.ok) enterApp(await res.json());
 }
 
 // ---------- fill dropdowns from /options ----------
 async function loadOptions() {
   const res = await fetch("/options");
   const data = await res.json();
-  $("country").innerHTML = data.countries.map(c => `<option>${c}</option>`).join("");
-  $("crop").innerHTML = data.crops.map(c => `<option>${c}</option>`).join("");
+  $("country").innerHTML = data.countries.map(c => `<option>${esc(c)}</option>`).join("");
+  $("crop").innerHTML = data.crops.map(c => `<option>${esc(c)}</option>`).join("");
   if (data.countries.includes("India")) $("country").value = "India";
   if (data.crops.includes("Rice")) $("crop").value = "Rice";
   $("nCountries").textContent = data.countries.length;
   $("nCrops").textContent = data.crops.length;
 }
 
-// ---------- 1. single prediction ----------
+// ================= 1. single prediction (CREATE) or edit (UPDATE) =================
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   hide($("predictMsg"));
@@ -286,8 +428,8 @@ $("form").addEventListener("submit", async (e) => {
   FIELDS.forEach(f => body[f] = Number($(f).value));
 
   busy($("predictBtn"), true);
-  const res = await fetch("/predict", {
-    method: "POST",
+  const res = await api(editId ? `/predictions/${editId}` : "/predict", {
+    method: editId ? "PUT" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -295,16 +437,38 @@ $("form").addEventListener("submit", async (e) => {
 
   if (!res.ok) { show($("predictMsg"), await readError(res), "err"); return; }
   const r = await res.json();
+  if (editId) show($("predictMsg"), `Prediction #${r.id} updated.`, "ok");
+  cancelEdit();
   $("empty").style.display = "none";
   $("result").classList.add("show");
   $("rTitle").textContent = `${r.crop} · ${r.country} · ${r.year}`;
   $("rYield").textContent = fmt(r.predicted_yield_t_ha, 2);
   $("rProd").textContent = `${fmt(r.estimated_production_t)} t`;
   $("rArea").textContent = `${fmt(r.area_harvested_ha)} ha`;
-  loadHistory();
+  loadHistory(); if (me?.role === "admin") loadUsers();
 });
 
-// ---------- 2. CSV upload ----------
+function startEdit(id) {
+  const r = historyRows.find(h => h.id === id);
+  if (!r) return;
+  editId = id;
+  $("country").value = r.country; $("crop").value = r.crop;
+  FIELDS.forEach(f => $(f).value = r[f]);
+  $("predictBtnText").textContent = `Update prediction #${id}`;
+  $("editNote").textContent = `Editing prediction #${id}. Change the values and press Update: the model predicts again and the row is updated in the database.`;
+  $("editNote").classList.remove("hidden");
+  $("cancelEditBtn").classList.remove("hidden");
+  window.scrollTo({ top: $("form").getBoundingClientRect().top + window.scrollY - 90, behavior: "smooth" });
+}
+function cancelEdit() {
+  editId = null;
+  $("predictBtnText").textContent = "Predict yield";
+  $("editNote").classList.add("hidden");
+  $("cancelEditBtn").classList.add("hidden");
+}
+$("cancelEditBtn").addEventListener("click", cancelEdit);
+
+// ================= 2. CSV upload =================
 $("csvFile").addEventListener("change", () => {
   const f = $("csvFile").files[0];
   $("fileName").textContent = f ? `Selected: ${f.name}` : "";
@@ -327,21 +491,24 @@ $("uploadBtn").addEventListener("click", async () => {
   formData.append("file", file);
 
   busy($("uploadBtn"), true);
-  const res = await fetch("/upload-csv", { method: "POST", body: formData });
+  const res = await api("/upload-csv", { method: "POST", body: formData });
   busy($("uploadBtn"), false);
 
   if (!res.ok) { show($("uploadMsg"), await readError(res), "err"); $("uploadTable").innerHTML = ""; return; }
   const d = await res.json();
-  show($("uploadMsg"), `<b>${d.filename}</b>: ${d.predicted_rows} of ${d.total_rows} rows predicted and saved (upload #${d.upload_id}).`, "ok");
-  if (d.errors.length) show($("uploadErrors"),
-      "Skipped rows: " + d.errors.map(e => `line ${e.row} (${e.problem})`).join(", "), "warn");
+  show($("uploadMsg"), `<b>${esc(d.filename)}</b>: ${d.predicted_rows} of ${d.total_rows} rows predicted and saved (upload #${d.upload_id}).`, "ok");
+  if (d.errors.length) {
+    const first = d.errors.slice(0, 20).map(e => `line ${e.row} (${esc(e.problem)})`).join(", ");
+    const more = d.errors.length > 20 ? ` …and ${d.errors.length - 20} more` : "";
+    show($("uploadErrors"), `Skipped ${d.errors.length} rows: ${first}${more}`, "warn");
+  }
   $("uploadTable").innerHTML = makeTable(d.results, [
     { key: "country", label: "Country" }, { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
     { key: "area_harvested_ha", label: "Area (ha)", num: true },
     { key: "predicted_yield_t_ha", label: "Yield (t/ha)", num: true, dec: 3 },
     { key: "estimated_production_t", label: "Production (t)", num: true },
   ]);
-  loadHistory();
+  loadHistory(); loadUploads(); if (me?.role === "admin") loadUsers();
 });
 
 // sample CSV made in the browser, so there is nothing extra on the server
@@ -357,22 +524,73 @@ $("sampleBtn").addEventListener("click", () => {
   a.click();
 });
 
-// ---------- 3. history ----------
+// ================= 3. history (READ) with Edit (UPDATE) and Delete (DELETE) =================
 async function loadHistory() {
-  const res = await fetch("/history?limit=100");
-  const rows = await res.json();
-  $("historyCount").textContent = rows.length ? `${rows.length} most recent` : "";
-  $("historyTable").innerHTML = makeTable(rows, [
+  const res = await api("/history?limit=100");
+  if (!res.ok) return;
+  historyRows = await res.json();
+  $("historyCount").textContent = historyRows.length ? `${historyRows.length} most recent` : "";
+  const cols = [
     { key: "id", label: "#" }, { key: "created_at", label: "Time" }, { key: "source", label: "Source" },
     { key: "country", label: "Country" }, { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
     { key: "area_harvested_ha", label: "Area (ha)", num: true },
     { key: "predicted_yield_t_ha", label: "Yield (t/ha)", num: true, dec: 3 },
-  ]);
+  ];
+  if (me?.role === "admin") cols.splice(1, 0, { key: "username", label: "User" });
+  $("historyTable").innerHTML = makeTable(historyRows, cols, r =>
+    `<button class="btn-sm btn-edit" data-edit="${r.id}">Edit</button>` +
+    `<button class="btn-sm btn-del" data-del="${r.id}">Delete</button>`);
 }
+$("historyTable").addEventListener("click", async (e) => {
+  const editBtn = e.target.closest("[data-edit]");
+  const delBtn = e.target.closest("[data-del]");
+  if (editBtn) startEdit(Number(editBtn.dataset.edit));
+  if (delBtn) {
+    const id = Number(delBtn.dataset.del);
+    if (!confirm(`Delete prediction #${id}?`)) return;
+    const res = await api(`/predictions/${id}`, { method: "DELETE" });
+    if (!res.ok) { alert(await readError(res)); return; }
+    if (editId === id) cancelEdit();
+    loadHistory(); loadUploads(); if (me?.role === "admin") loadUsers();
+  }
+});
 $("refreshBtn").addEventListener("click", loadHistory);
 
+// ================= 4. uploads =================
+async function loadUploads() {
+  const res = await api("/uploads");
+  if (!res.ok) return;
+  const rows = await res.json();
+  const cols = [
+    { key: "id", label: "#" }, { key: "created_at", label: "Time" }, { key: "filename", label: "File" },
+    { key: "total_rows", label: "Rows", num: true }, { key: "ok_rows", label: "Predicted", num: true },
+  ];
+  if (me?.role === "admin") cols.splice(1, 0, { key: "username", label: "User" });
+  $("uploadsTable").innerHTML = makeTable(rows, cols,
+    r => `<button class="btn-sm btn-del" data-del-upload="${r.id}">Delete</button>`);
+}
+$("uploadsTable").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-del-upload]");
+  if (!btn) return;
+  const id = Number(btn.dataset.delUpload);
+  if (!confirm(`Delete upload #${id} and all its predictions?`)) return;
+  const res = await api(`/uploads/${id}`, { method: "DELETE" });
+  if (!res.ok) { alert(await readError(res)); return; }
+  loadUploads(); loadHistory(); if (me?.role === "admin") loadUsers();
+});
+
+// ================= 5. users (admin only) =================
+async function loadUsers() {
+  const res = await api("/users");
+  if (!res.ok) return;
+  $("usersTable").innerHTML = makeTable(await res.json(), [
+    { key: "id", label: "#" }, { key: "username", label: "Username" }, { key: "role", label: "Role" },
+    { key: "created_at", label: "Joined" }, { key: "predictions", label: "Predictions", num: true },
+  ]);
+}
+
 loadOptions();
-loadHistory();
+checkLogin();
 </script>
 </body>
 </html>

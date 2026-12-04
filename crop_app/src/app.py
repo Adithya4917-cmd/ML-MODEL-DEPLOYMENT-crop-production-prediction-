@@ -2,10 +2,12 @@
 # Run from the crop_app folder:   python -m uvicorn src.app:app --reload
 from pathlib import Path
 import io
+import sqlite3
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from src import db
@@ -14,10 +16,10 @@ from src.ml import predict_df, INPUT_COLS, KNOWN_CROPS, KNOWN_COUNTRIES
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(title="Crop Yield Predictor")
-db.init_db()                      # creates crop_app.db + tables if they don't exist
+db.init_db()                      # creates the database + tables if they don't exist
 
 
-# ---------- input for one prediction ----------
+# ---------- inputs ----------
 class CropInput(BaseModel):
     country: str
     crop: str
@@ -30,44 +32,113 @@ class CropInput(BaseModel):
     temp_change_son_c: float
 
 
-# ---------- the webpage ----------
+class Account(BaseModel):
+    username: str = Field(min_length=3, max_length=30, pattern=r"^[A-Za-z0-9_]+$")
+    password: str = Field(min_length=6, max_length=100)
+
+
+# ---------- authentication: who is calling? ----------
+bearer = HTTPBearer(auto_error=False)       # reads "Authorization: Bearer <token>"
+
+
+def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer)):
+    if cred is None:
+        raise HTTPException(401, "Please log in")
+    user = db.get_user_by_token(cred.credentials)
+    if user is None:
+        raise HTTPException(401, "Session expired, please log in again")
+    return user
+
+
+def admin_only(user=Depends(current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admins only")
+    return user
+
+
+def owner_filter(user):
+    """admin sees everything (None), a normal user only their own rows"""
+    return None if user["role"] == "admin" else user["id"]
+
+
+def check_owner(row, user, what):
+    """authorization: you can only change your own rows, unless you are admin"""
+    if row is None:
+        raise HTTPException(404, f"{what} not found")
+    if user["role"] != "admin" and row["user_id"] != user["id"]:
+        raise HTTPException(403, f"You can only change your own {what.lower()}s")
+
+
+def run_model(data: CropInput):
+    """check crop/country, predict, return one row with the answer added"""
+    if data.country not in KNOWN_COUNTRIES:
+        raise HTTPException(400, f"Unknown country: {data.country}")
+    if data.crop not in KNOWN_CROPS:
+        raise HTTPException(400, f"Unknown crop: {data.crop}")
+    row = data.model_dump()
+    pred = float(predict_df(pd.DataFrame([row]))[0])
+    row["predicted_yield_t_ha"] = round(pred, 3)
+    row["estimated_production_t"] = round(pred * data.area_harvested_ha, 1)
+    return row
+
+
+# ---------- the webpage + public info ----------
 @app.get("/")
 def home():
     return FileResponse(STATIC_DIR / "index.html")
 
 
-# ---------- health check ----------
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
-# ---------- dropdown lists ----------
 @app.get("/options")
 def options():
     return {"countries": KNOWN_COUNTRIES, "crops": KNOWN_CROPS}
 
 
-# ---------- 1. single prediction (from the form) ----------
+# ---------- register / login / logout ----------
+@app.post("/register", status_code=201)
+def register(acc: Account):
+    try:
+        user = db.add_user(acc.username, acc.password)
+    except sqlite3.IntegrityError:                     # UNIQUE username broken
+        raise HTTPException(409, "Username already taken")
+    return {**user, "token": db.create_session(user["id"])}
+
+
+@app.post("/login")
+def login(acc: Account):
+    user = db.get_user_by_name(acc.username)
+    if user is None or not db.check_password(acc.password, user["password_hash"]):
+        raise HTTPException(401, "Wrong username or password")
+    return {"id": user["id"], "username": user["username"], "role": user["role"],
+            "token": db.create_session(user["id"])}
+
+
+@app.post("/logout")
+def logout(cred: HTTPAuthorizationCredentials = Depends(bearer), user=Depends(current_user)):
+    db.delete_session(cred.credentials)
+    return {"message": "Logged out"}
+
+
+@app.get("/me")
+def me(user=Depends(current_user)):
+    return user
+
+
+# ---------- CREATE: single prediction (from the form) ----------
 @app.post("/predict")
-def predict(data: CropInput):
-    if data.country not in KNOWN_COUNTRIES:
-        raise HTTPException(400, f"Unknown country: {data.country}")
-    if data.crop not in KNOWN_CROPS:
-        raise HTTPException(400, f"Unknown crop: {data.crop}")
-
-    row = data.model_dump()
-    pred = float(predict_df(pd.DataFrame([row]))[0])
-    row["predicted_yield_t_ha"] = round(pred, 3)
-    row["estimated_production_t"] = round(pred * data.area_harvested_ha, 1)
-
-    db.add_predictions([row], source="form")          # save to database
+def predict(data: CropInput, user=Depends(current_user)):
+    row = run_model(data)
+    row["id"] = db.add_predictions([row], user["id"], source="form")    # save to database
     return row
 
 
-# ---------- 2. CSV upload: predict every row + save ----------
+# ---------- CREATE: CSV upload, predict every row + save ----------
 @app.post("/upload-csv")
-async def upload_csv(file: UploadFile = File(...)):
+async def upload_csv(file: UploadFile = File(...), user=Depends(current_user)):
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(400, "Please upload a .csv file")
 
@@ -96,8 +167,8 @@ async def upload_csv(file: UploadFile = File(...)):
         good["predicted_yield_t_ha"] = predict_df(good).round(3)
         good["estimated_production_t"] = (good["predicted_yield_t_ha"] * good["area_harvested_ha"]).round(1)
 
-    upload_id = db.add_upload(file.filename, len(df), len(good))
-    db.add_predictions(good.to_dict("records"), source="csv", upload_id=upload_id)
+    upload_id = db.add_upload(user["id"], file.filename, len(df), len(good))
+    db.add_predictions(good.to_dict("records"), user["id"], source="csv", upload_id=upload_id)
 
     errors = [{"row": int(i) + 2, "problem": p} for i, p in problem[problem != ""].items()]  # +2 = CSV line number
     return {
@@ -110,12 +181,41 @@ async def upload_csv(file: UploadFile = File(...)):
     }
 
 
-# ---------- 3. history from the database ----------
+# ---------- READ ----------
 @app.get("/history")
-def history(limit: int = 50):
-    return db.get_history(limit)
+def history(limit: int = 50, user=Depends(current_user)):
+    return db.get_history(owner_filter(user), limit)
 
 
 @app.get("/uploads")
-def uploads():
-    return db.get_uploads()
+def uploads(user=Depends(current_user)):
+    return db.get_uploads(owner_filter(user))
+
+
+@app.get("/users")
+def users(admin=Depends(admin_only)):
+    return db.get_users()
+
+
+# ---------- UPDATE: change the inputs of a saved prediction, predict again ----------
+@app.put("/predictions/{pred_id}")
+def update_prediction(pred_id: int, data: CropInput, user=Depends(current_user)):
+    check_owner(db.get_prediction(pred_id), user, "Prediction")
+    row = run_model(data)
+    db.update_prediction(pred_id, row)
+    return {**row, "id": pred_id}
+
+
+# ---------- DELETE ----------
+@app.delete("/predictions/{pred_id}")
+def delete_prediction(pred_id: int, user=Depends(current_user)):
+    check_owner(db.get_prediction(pred_id), user, "Prediction")
+    db.delete_prediction(pred_id)
+    return {"message": f"Prediction {pred_id} deleted"}
+
+
+@app.delete("/uploads/{upload_id}")
+def delete_upload(upload_id: int, user=Depends(current_user)):
+    check_owner(db.get_upload(upload_id), user, "Upload")
+    db.delete_upload(upload_id)                 # its predictions go too (ON DELETE CASCADE)
+    return {"message": f"Upload {upload_id} and its predictions deleted"}
