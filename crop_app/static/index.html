@@ -112,6 +112,29 @@
   .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .badge.form { background: var(--green-100); color: var(--green-700); }
   .badge.csv { background: #e6eefc; color: #1d4ed8; }
+  .badge.High { background: var(--green-100); color: var(--green-700); }
+  .badge.Medium { background: var(--amber-bg); color: var(--amber); }
+  .badge.Low { background: var(--red-bg); color: var(--red); }
+
+  /* ---------- confidence + explanation ---------- */
+  .range { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px;
+           border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+  .range span { color: var(--muted); font-size: 12px; display: block; }
+  .why { margin-top: 14px; }
+  .why h3 { font-size: 14px; margin: 0 0 4px; }
+  .why .hint { margin: 0 0 10px; }
+  .bar-row { display: grid; grid-template-columns: 130px 1fr 64px; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+  .bar-track { position: relative; height: 10px; background: var(--green-50); border-radius: 5px; }
+  .bar-track::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--line); }
+  .bar { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
+  .bar.up { left: 50%; background: var(--green-600); }
+  .bar.down { right: 50%; background: var(--red); }
+  .imp-row { display: grid; grid-template-columns: 220px 1fr 56px; align-items: center; gap: 10px; font-size: 13px; margin: 6px 0; }
+  .imp-track { height: 10px; background: var(--green-50); border-radius: 5px; overflow: hidden; }
+  .imp-bar { height: 100%; background: var(--green-600); border-radius: 5px; }
+  @media (max-width: 640px) { .imp-row { grid-template-columns: 130px 1fr 48px; } }
+  .bar-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .bar-val.up { color: var(--green-700); } .bar-val.down { color: var(--red); }
   .history-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .count { font-size: 13px; color: var(--muted); }
 
@@ -233,10 +256,28 @@
           <div class="stat"><span>Estimated production</span><b id="rProd">–</b></div>
           <div class="stat"><span>Area used</span><b id="rArea">–</b></div>
         </div>
-        <p class="note">Estimate from a Random Forest model trained on past FAOSTAT data. Less reliable for small specialty crops and years far in the future.</p>
+        <div class="range">
+          <div><span>Trees' range (middle 80% of the 100 trees' answers)</span><b id="rRange">–</b></div>
+          <div><span>Reliability</span><b id="rRel" class="badge">–</b></div>
+        </div>
+        <div class="why">
+          <h3>Why this prediction?</h3>
+          <p class="hint" id="rBase"></p>
+          <div id="rWhy"></div>
+        </div>
+        <p class="note">Estimate from a Random Forest model trained on past FAOSTAT data. A Low reliability means the trees disagree: treat that number with care.</p>
       </div>
     </section>
   </div>
+
+  <!-- ========== Model card ========== -->
+  <section class="card">
+    <div class="card-head">
+      <div class="step">i</div>
+      <div><h2>How the model decides</h2><p class="sub" id="modelSub">Loading…</p></div>
+    </div>
+    <div id="modelBody"></div>
+  </section>
 
   <!-- ========== 2. CSV upload ========== -->
   <section class="card">
@@ -338,7 +379,7 @@ function makeTable(rows, cols, actions) {
   const head = cols.map(c => `<th class="${c.num ? "num" : ""}">${c.label}</th>`).join("") + (actions ? "<th></th>" : "");
   const body = rows.map(r => "<tr>" + cols.map(c => {
     let v = r[c.key];
-    if (c.key === "source") v = `<span class="badge ${esc(v)}">${esc(v)}</span>`;
+    if (c.key === "source" || c.badge) v = `<span class="badge ${esc(v)}">${esc(v)}</span>`;
     else if (c.num && v != null) v = fmt(v, c.dec ?? 0);
     else v = esc(v);
     return `<td class="${c.num ? "num" : ""}">${v ?? ""}</td>`;
@@ -445,8 +486,56 @@ $("form").addEventListener("submit", async (e) => {
   $("rYield").textContent = fmt(r.predicted_yield_t_ha, 2);
   $("rProd").textContent = `${fmt(r.estimated_production_t)} t`;
   $("rArea").textContent = `${fmt(r.area_harvested_ha)} ha`;
+  $("rRange").textContent = `${fmt(r.yield_low_t_ha, 2)} – ${fmt(r.yield_high_t_ha, 2)} t/ha`;
+  $("rRel").textContent = r.reliability;
+  $("rRel").className = `badge ${esc(r.reliability)}`;
+  showExplanation(r.explanation);
   loadHistory(); if (me?.role === "admin") loadUsers();
 });
+
+// "Why this prediction?": one bar per factor, green = pushes yield up, red = down
+function showExplanation(ex) {
+  if (!ex) { $("rWhy").innerHTML = ""; $("rBase").textContent = ""; return; }
+  $("rBase").textContent = `Start: average training yield ${fmt(ex.baseline_yield_t_ha, 2)} t/ha. Each factor multiplies it up or down, ending at ${fmt(ex.predicted_yield_t_ha, 2)} t/ha.`;
+  const size = (f) => Math.abs(Math.log(1 + f.effect_pct / 100));   // x2 and /2 look equally big
+  const biggest = Math.max(...ex.factors.map(size), 0.01);
+  $("rWhy").innerHTML = ex.factors.map(f => {
+    const dir = f.effect_pct >= 0 ? "up" : "down";
+    const w = Math.max(2, size(f) / biggest * 50);
+    const sign = f.effect_pct >= 0 ? "+" : "";
+    return `<div class="bar-row"><span>${esc(f.factor)}</span>
+      <div class="bar-track"><div class="bar ${dir}" style="width:${w}%"></div></div>
+      <span class="bar-val ${dir}">${sign}${fmt(f.effect_pct, 0)}%</span></div>`;
+  }).join("");
+}
+
+const NICE = { log_area: "Area harvested (log)", year: "Year", temp_change_annual_c: "Temp. change, annual",
+  temp_change_djf_c: "Temp. change, Dec–Feb", temp_change_mam_c: "Temp. change, Mar–May",
+  temp_change_jja_c: "Temp. change, Jun–Aug", temp_change_son_c: "Temp. change, Sep–Nov" };
+const niceName = (c) => NICE[c] || c.replace(/^crop_/, "Crop: ").replace(/^country_/, "Country: ");
+
+// "How the model decides": model facts, top features and (if trained) test metrics
+async function loadModelInfo() {
+  const res = await fetch("/model-info");
+  if (!res.ok) return;
+  const m = await res.json();
+  $("modelSub").textContent = `${m.model} · ${m.trees} trees · ${m.features} input columns · ${m.crops} crops · ${m.countries.join(", ")}`;
+  const top = Math.max(...m.top_features.map(f => f.importance));
+  let html = "<p class='hint' style='margin:0 0 8px'>Most important inputs (share of all the trees' decisions):</p>" +
+    m.top_features.map(f => `<div class="imp-row"><span>${esc(niceName(f.feature))}</span>
+      <div class="imp-track"><div class="imp-bar" style="width:${f.importance / top * 100}%"></div></div>
+      <span class="bar-val">${fmt(f.importance * 100, 1)}%</span></div>`).join("");
+  if (m.metrics && m.metrics.comparison) {
+    html += makeTable(m.metrics.comparison, [
+      { key: "model", label: "Model compared" },
+      { key: "MAE", label: "MAE (t/ha)", num: true, dec: 3 },
+      { key: "RMSE", label: "RMSE (t/ha)", num: true, dec: 3 },
+      { key: "R2", label: "R²", num: true, dec: 3 },
+    ]);
+    if (m.metrics.note) html += `<p class="hint">${esc(m.metrics.note)}</p>`;
+  }
+  $("modelBody").innerHTML = html;
+}
 
 function startEdit(id) {
   const r = historyRows.find(h => h.id === id);
@@ -506,6 +595,9 @@ $("uploadBtn").addEventListener("click", async () => {
     { key: "country", label: "Country" }, { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
     { key: "area_harvested_ha", label: "Area (ha)", num: true },
     { key: "predicted_yield_t_ha", label: "Yield (t/ha)", num: true, dec: 3 },
+    { key: "yield_low_t_ha", label: "Low", num: true, dec: 2 },
+    { key: "yield_high_t_ha", label: "High", num: true, dec: 2 },
+    { key: "reliability", label: "Reliability", badge: true },
     { key: "estimated_production_t", label: "Production (t)", num: true },
   ]);
   loadHistory(); loadUploads(); if (me?.role === "admin") loadUsers();
@@ -590,6 +682,7 @@ async function loadUsers() {
 }
 
 loadOptions();
+loadModelInfo();
 checkLogin();
 </script>
 </body>

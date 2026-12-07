@@ -11,7 +11,8 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from src import db
-from src.ml import predict_df, INPUT_COLS, KNOWN_CROPS, KNOWN_COUNTRIES
+from src.ml import (predict_with_range, explain_one, model_info,
+                    INPUT_COLS, KNOWN_CROPS, KNOWN_COUNTRIES)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -76,9 +77,16 @@ def run_model(data: CropInput):
     if data.crop not in KNOWN_CROPS:
         raise HTTPException(400, f"Unknown crop: {data.crop}")
     row = data.model_dump()
-    pred = float(predict_df(pd.DataFrame([row]))[0])
+    pred, low, high, label = predict_with_range(pd.DataFrame([row]))
+    pred = float(pred[0])
     row["predicted_yield_t_ha"] = round(pred, 3)
     row["estimated_production_t"] = round(pred * data.area_harvested_ha, 1)
+    # NEW: confidence range from the 100 trees + a reliability label
+    row["yield_low_t_ha"] = round(float(low[0]), 3)
+    row["yield_high_t_ha"] = round(float(high[0]), 3)
+    row["reliability"] = label[0]
+    # NEW: which inputs pushed the yield up or down
+    row["explanation"] = explain_one(data.model_dump())
     return row
 
 
@@ -96,6 +104,12 @@ def health():
 @app.get("/options")
 def options():
     return {"countries": KNOWN_COUNTRIES, "crops": KNOWN_CROPS}
+
+
+@app.get("/model-info")
+def get_model_info():
+    """model name, size, most important features and (if trained) test metrics"""
+    return model_info()
 
 
 # ---------- register / login / logout ----------
@@ -164,8 +178,12 @@ async def upload_csv(file: UploadFile = File(...), user=Depends(current_user)):
 
     good = df[problem == ""].copy()
     if len(good) > 0:
-        good["predicted_yield_t_ha"] = predict_df(good).round(3)
+        pred, low, high, label = predict_with_range(good)
+        good["predicted_yield_t_ha"] = pred.round(3)
         good["estimated_production_t"] = (good["predicted_yield_t_ha"] * good["area_harvested_ha"]).round(1)
+        good["yield_low_t_ha"] = low.round(3)
+        good["yield_high_t_ha"] = high.round(3)
+        good["reliability"] = label
 
     upload_id = db.add_upload(user["id"], file.filename, len(df), len(good))
     db.add_predictions(good.to_dict("records"), user["id"], source="csv", upload_id=upload_id)

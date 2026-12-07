@@ -1,0 +1,55 @@
+{
+  "test_years": "2015-2024",
+  "train_years": "1961-2014",
+  "comparison": [
+    {
+      "model": "Random Forest",
+      "MAE": 2.011,
+      "RMSE": 3.78,
+      "R2": 0.927
+    },
+    {
+      "model": "Decision Tree",
+      "MAE": 1.843,
+      "RMSE": 3.991,
+      "R2": 0.919
+    },
+    {
+      "model": "Gradient Boosting",
+      "MAE": 2.213,
+      "RMSE": 4.405,
+      "R2": 0.901
+    },
+    {
+      "model": "Polynomial Regression",
+      "MAE": 3.466,
+      "RMSE": 6.283,
+      "R2": 0.799
+    },
+    {
+      "model": "Baseline",
+      "MAE": 4.303,
+      "RMSE": 8.044,
+      "R2": 0.671
+    }
+  ],
+  "by_country": {
+    "China": {
+      "MAE": 1.891,
+      "median_pct_err": 8.9,
+      "R2": 0.942
+    },
+    "India": {
+      "MAE": 2.191,
+      "median_pct_err": 18.0,
+      "R2": 0.888
+    }
+  },
+  "range_coverage_pct": 46.9,
+  "median_pct_err_by_reliability": {
+    "High": 7.1,
+    "Medium": 16.0,
+    "Low": 29.3
+  },
+  "note": "Tested on unseen years 2015-2024 after training on 1961-2014. Median error: High 7.1%, Medium 16.0%, Low 29.3%. The real yield fell inside the trees' range 47% of the time."
+}

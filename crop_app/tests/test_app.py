@@ -180,3 +180,33 @@ def test_delete_upload_cascades_to_its_predictions():
     assert client.delete(f"/uploads/{uid}", headers=USER).status_code == 200
     left = [h for h in client.get("/history?limit=10000", headers=USER).json() if h["upload_id"] == uid]
     assert left == []                          # ON DELETE CASCADE removed them
+
+
+# ---------- NEW: confidence range, explanation, model info ----------
+def test_prediction_has_confidence_range():
+    r = client.post("/predict", json=GOOD, headers=USER).json()
+    assert r["yield_low_t_ha"] <= r["predicted_yield_t_ha"] <= r["yield_high_t_ha"]
+    assert r["reliability"] in ("High", "Medium", "Low")
+
+def test_explanation_adds_up_to_prediction():
+    r = client.post("/predict", json=GOOD, headers=USER).json()
+    ex = r["explanation"]
+    assert {f["factor"] for f in ex["factors"]} == {"Crop", "Country", "Area harvested", "Year", "Temperature change"}
+    # baseline x every factor's multiplier = the prediction (log effects multiply)
+    total = 1 + ex["baseline_yield_t_ha"]
+    for f in ex["factors"]:
+        total *= 1 + f["effect_pct"] / 100
+    assert abs((total - 1) - r["predicted_yield_t_ha"]) / r["predicted_yield_t_ha"] < 0.02
+
+def test_model_info_is_public():
+    m = client.get("/model-info").json()
+    assert m["model"] == "RandomForestRegressor"
+    assert m["trees"] == 100 and m["features"] == 134
+    assert len(m["top_features"]) == 8
+
+def test_csv_results_have_range():
+    with open(SAMPLE, "rb") as f:
+        d = client.post("/upload-csv", files={"file": ("sample_input.csv", f, "text/csv")}, headers=USER).json()
+    for row in d["results"]:
+        assert row["yield_low_t_ha"] <= row["predicted_yield_t_ha"] <= row["yield_high_t_ha"]
+        assert row["reliability"] in ("High", "Medium", "Low")
