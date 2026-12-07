@@ -210,3 +210,6 @@ def test_csv_results_have_range():
     for row in d["results"]:
         assert row["yield_low_t_ha"] <= row["predicted_yield_t_ha"] <= row["yield_high_t_ha"]
         assert row["reliability"] in ("High", "Medium", "Low")
+
+def test_page_is_never_cached():
+    assert client.get("/").headers["cache-control"] == "no-cache"

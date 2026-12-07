@@ -93,7 +93,9 @@ def run_model(data: CropInput):
 # ---------- the webpage + public info ----------
 @app.get("/")
 def home():
-    return FileResponse(STATIC_DIR / "index.html")
+    # no-cache: the browser must check for a new version every time,
+    # so an old saved copy of the page is never shown after an update
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

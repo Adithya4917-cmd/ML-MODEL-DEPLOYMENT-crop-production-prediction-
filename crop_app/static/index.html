@@ -270,8 +270,9 @@
     </section>
   </div>
 
-  <!-- ========== Model card ========== -->
-  <section class="card">
+  <!-- ========== Model card (hidden until "More info about model" is clicked) ========== -->
+  <div><button type="button" id="modelBtn" class="btn-ghost">ⓘ More info about model</button></div>
+  <section class="card hidden" id="modelCard">
     <div class="card-head">
       <div class="step">i</div>
       <div><h2>How the model decides</h2><p class="sub" id="modelSub">Loading…</p></div>
@@ -681,8 +682,18 @@ async function loadUsers() {
   ]);
 }
 
+// "More info about model" button: show / hide the model card (data loaded on first open)
+let modelLoaded = false;
+$("modelBtn").addEventListener("click", async () => {
+  const card = $("modelCard");
+  const opening = card.classList.contains("hidden");
+  card.classList.toggle("hidden", !opening);
+  $("modelBtn").textContent = opening ? "ⓘ Hide model info" : "ⓘ More info about model";
+  if (opening && !modelLoaded) { await loadModelInfo(); modelLoaded = true; }
+  if (opening) card.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
 loadOptions();
-loadModelInfo();
 checkLogin();
 </script>
 </body>
