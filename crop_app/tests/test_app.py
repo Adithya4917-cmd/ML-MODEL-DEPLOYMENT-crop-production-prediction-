@@ -1,4 +1,4 @@
-# Step 14: Testing.  Run from the crop_app folder:   python -m pytest -v
+# Testing.  Run from the crop_app folder:   python -m pytest -v
 import os
 import tempfile
 from pathlib import Path
@@ -13,9 +13,8 @@ client = TestClient(app)
 SAMPLE = Path(__file__).resolve().parent.parent / "sample_data" / "sample_input.csv"
 
 GOOD = {
-    "country": "India", "crop": "Rice", "year": 2024, "area_harvested_ha": 47000000,
-    "temp_change_annual_c": 1.0, "temp_change_djf_c": 1.0, "temp_change_mam_c": 1.0,
-    "temp_change_jja_c": 0.8, "temp_change_son_c": 1.1,
+    "country": "India", "state": "Punjab", "district": "Ludhiana", "crop": "Wheat",
+    "year": 2030, "area_harvested_ha": 105000,
 }
 
 
@@ -31,6 +30,10 @@ USER, USER_INFO = make_user("farmer1")             # second user = normal user
 OTHER, _ = make_user("farmer2")
 
 
+def predict(**changes):
+    return client.post("/predict", json={**GOOD, **changes}, headers=USER)
+
+
 # ---------- application ----------
 def test_health():
     assert client.get("/health").json() == {"status": "ok"}
@@ -40,9 +43,10 @@ def test_webpage_loads():
     assert r.status_code == 200
     assert "Crop Yield Predictor" in r.text
 
-def test_options_has_countries_and_crops():
+def test_options_cover_every_state_and_province():
     d = client.get("/options").json()
-    assert len(d["countries"]) >= 1
+    assert d["countries"] == ["China", "India"]
+    assert len(d["places"]["India"]) == 28 and len(d["places"]["China"]) == 31
     assert "Rice" in d["crops"]
 
 
@@ -83,31 +87,73 @@ def test_only_admin_sees_users():
 
 # ---------- predictions ----------
 def test_predict_works():
-    r = client.post("/predict", json=GOOD, headers=USER)
+    r = predict()
     assert r.status_code == 200
-    y = r.json()["predicted_yield_t_ha"]
-    assert 0.5 < y < 15                       # rice yield is a few t/ha
+    d = r.json()
+    assert 2 < d["predicted_yield_t_ha"] < 12            # wheat yield is a few t/ha
+    assert d["estimated_production_t"] > 0
 
-def test_sugar_cane_higher_than_lentils():
-    cane   = client.post("/predict", json={**GOOD, "crop": "Sugar cane", "area_harvested_ha": 5000000}, headers=USER).json()
-    lentil = client.post("/predict", json={**GOOD, "crop": "Lentils, dry", "area_harvested_ha": 1500000}, headers=USER).json()
-    assert cane["predicted_yield_t_ha"] > 5 * lentil["predicted_yield_t_ha"]
+def test_sugarcane_higher_than_rapeseed():
+    place = {"state": "Uttar Pradesh", "district": "Meerut"}
+    cane = predict(**place, crop="Sugarcane").json()
+    seed = predict(**place, crop="Rapeseed").json()
+    assert cane["predicted_yield_t_ha"] > 5 * seed["predicted_yield_t_ha"]
 
-def test_every_country_works():
-    for country in client.get("/options").json()["countries"]:
-        r = client.post("/predict", json={**GOOD, "country": country}, headers=USER)
-        assert r.status_code == 200, country
+def test_every_state_and_province_works():
+    places = client.get("/options").json()["places"]
+    for country, states in places.items():
+        for state, districts in states.items():
+            district = next(iter(districts))
+            crop = districts[district][0]
+            r = client.post("/predict", json={"country": country, "state": state, "district": district,
+                                              "crop": crop, "year": 2030, "area_harvested_ha": 1000}, headers=USER)
+            assert r.status_code == 200, (country, state, district, crop, r.text)
+
+
+# ---------- THE YEAR FIX: 2024 / 2030 / 2040 must not be the same ----------
+def test_different_years_give_different_yields():
+    ys = [predict(year=y).json()["predicted_yield_t_ha"] for y in (2024, 2030, 2040)]
+    assert len(set(ys)) == 3, ys
+    assert ys[0] < ys[1] < ys[2]                          # technology trend raises yield
+
+def test_same_weather_still_changes_with_year():
+    w = {"annual_temp_c": 24, "season_temp_c": 17, "humidity_pct": 62, "annual_rainfall_mm": 650,
+         "soil_ph": 7.8, "soil_oc_pct": 0.55, "soil_n_kg_ha": 230}
+    a = predict(year=2024, **w).json()["predicted_yield_t_ha"]
+    b = predict(year=2030, **w).json()["predicted_yield_t_ha"]
+    assert b > a
+
+def test_recorded_vs_projected_weather():
+    assert predict(year=2024).json()["weather_source"] == "recorded"
+    assert predict(year=2030).json()["weather_source"] == "projected"
+    assert "your values" in predict(year=2030, humidity_pct=70).json()["weather_source"]
+
+def test_hotter_weather_changes_prediction():
+    cool = predict(season_temp_c=14).json()["predicted_yield_t_ha"]
+    hot = predict(season_temp_c=30).json()["predicted_yield_t_ha"]
+    assert cool != hot
 
 
 # ---------- bad inputs ----------
 def test_unknown_crop():
-    assert client.post("/predict", json={**GOOD, "crop": "Pizza"}, headers=USER).status_code == 400
+    assert predict(crop="Pizza").status_code == 400
 
 def test_unknown_country():
-    assert client.post("/predict", json={**GOOD, "country": "Mars"}, headers=USER).status_code == 400
+    assert predict(country="Mars").status_code == 400
+
+def test_unknown_state_and_district():
+    assert predict(state="Atlantis").status_code == 400
+    assert predict(district="Nowhere").status_code == 400
+
+def test_crop_not_grown_in_this_state():
+    assert predict(crop="Sugarcane").status_code == 400    # Punjab does not grow sugarcane in the data
 
 def test_negative_area():
-    assert client.post("/predict", json={**GOOD, "area_harvested_ha": -5}, headers=USER).status_code == 422
+    assert predict(area_harvested_ha=-5).status_code == 422
+
+def test_year_out_of_range():
+    assert predict(year=1990).status_code == 422
+    assert predict(year=2100).status_code == 422
 
 def test_missing_field():
     assert client.post("/predict", json={"country": "India"}, headers=USER).status_code == 422
@@ -124,14 +170,23 @@ def test_csv_upload_predicts_and_saves():
     after = len(client.get("/history?limit=10000", headers=USER).json())
     assert after == before + d["predicted_rows"]          # rows were saved to the database
 
+def test_csv_without_optional_columns():
+    csv = ("country,state,district,crop,year,area_harvested_ha\n"
+           "India,Punjab,Ludhiana,Wheat,2030,105000\n"
+           "China,Henan,Zhoukou,Wheat,2035,190000\n")
+    d = client.post("/upload-csv", files={"file": ("t.csv", csv.encode(), "text/csv")}, headers=USER).json()
+    assert d["predicted_rows"] == 2 and d["errors"] == []
+
 def test_csv_bad_rows_are_skipped():
-    csv = ("country,crop,year,area_harvested_ha,temp_change_annual_c,temp_change_djf_c,"
-           "temp_change_mam_c,temp_change_jja_c,temp_change_son_c\n"
-           "India,Rice,2024,47000000,1,1,1,0.8,1.1\n"
-           "India,Pizza,2024,100,1,1,1,1,1\n")
+    csv = ("country,state,district,crop,year,area_harvested_ha\n"
+           "India,Punjab,Ludhiana,Wheat,2030,105000\n"
+           "India,Punjab,Ludhiana,Pizza,2030,100\n"
+           "India,Atlantis,Ludhiana,Wheat,2030,100\n"
+           "India,Punjab,Ludhiana,Wheat,1950,100\n")
     d = client.post("/upload-csv", files={"file": ("t.csv", csv.encode(), "text/csv")}, headers=USER).json()
     assert d["predicted_rows"] == 1
-    assert d["errors"][0]["problem"] == "unknown crop"
+    assert [e["problem"] for e in d["errors"]] == ["crop not grown in this district",
+                                                   "unknown state/province", "year must be 2000-2050"]
 
 def test_csv_wrong_file_type():
     r = client.post("/upload-csv", files={"file": ("t.txt", b"hi", "text/plain")}, headers=USER)
@@ -147,21 +202,21 @@ def test_uploads_listed():
 
 # ---------- UPDATE / DELETE + authorization ----------
 def test_update_prediction():
-    pid = client.post("/predict", json=GOOD, headers=USER).json()["id"]
-    r = client.put(f"/predictions/{pid}", json={**GOOD, "crop": "Wheat"}, headers=USER)
+    pid = predict().json()["id"]
+    r = client.put(f"/predictions/{pid}", json={**GOOD, "crop": "Rice"}, headers=USER)
     assert r.status_code == 200
     row = [h for h in client.get("/history?limit=10000", headers=USER).json() if h["id"] == pid][0]
-    assert row["crop"] == "Wheat"
+    assert row["crop"] == "Rice"
 
 def test_delete_prediction():
-    pid = client.post("/predict", json=GOOD, headers=USER).json()["id"]
+    pid = predict().json()["id"]
     assert client.delete(f"/predictions/{pid}", headers=USER).status_code == 200
     ids = [h["id"] for h in client.get("/history?limit=10000", headers=USER).json()]
     assert pid not in ids
     assert client.delete(f"/predictions/{pid}", headers=USER).status_code == 404
 
 def test_cannot_touch_someone_elses_prediction():
-    pid = client.post("/predict", json=GOOD, headers=USER).json()["id"]
+    pid = predict().json()["id"]
     assert client.delete(f"/predictions/{pid}", headers=OTHER).status_code == 403
     assert client.put(f"/predictions/{pid}", json=GOOD, headers=OTHER).status_code == 403
     assert client.delete(f"/predictions/{pid}", headers=ADMIN).status_code == 200   # admin can
@@ -182,26 +237,26 @@ def test_delete_upload_cascades_to_its_predictions():
     assert left == []                          # ON DELETE CASCADE removed them
 
 
-# ---------- NEW: confidence range, explanation, model info ----------
+# ---------- confidence range, explanation, model info ----------
 def test_prediction_has_confidence_range():
-    r = client.post("/predict", json=GOOD, headers=USER).json()
+    r = predict().json()
     assert r["yield_low_t_ha"] <= r["predicted_yield_t_ha"] <= r["yield_high_t_ha"]
     assert r["reliability"] in ("High", "Medium", "Low")
 
 def test_explanation_adds_up_to_prediction():
-    r = client.post("/predict", json=GOOD, headers=USER).json()
+    r = predict(year=2035).json()
     ex = r["explanation"]
-    assert {f["factor"] for f in ex["factors"]} == {"Crop", "Country", "Area harvested", "Year", "Temperature change"}
-    # baseline x every factor's multiplier = the prediction (log effects multiply)
-    total = 1 + ex["baseline_yield_t_ha"]
+    names = {f["factor"] for f in ex["factors"]}
+    assert names == {"Crop", "Country & state", "Soil", "Temperature", "Humidity & rainfall", "Year (technology trend)"}
+    total = ex["baseline_yield_t_ha"]                  # baseline x every factor's multiplier = prediction
     for f in ex["factors"]:
         total *= 1 + f["effect_pct"] / 100
-    assert abs((total - 1) - r["predicted_yield_t_ha"]) / r["predicted_yield_t_ha"] < 0.02
+    assert abs(total - r["predicted_yield_t_ha"]) / r["predicted_yield_t_ha"] < 0.02
 
 def test_model_info_is_public():
     m = client.get("/model-info").json()
     assert m["model"] == "RandomForestRegressor"
-    assert m["trees"] == 100 and m["features"] == 134
+    assert m["trees"] == 100 and m["states"] == 59
     assert len(m["top_features"]) == 8
 
 def test_csv_results_have_range():

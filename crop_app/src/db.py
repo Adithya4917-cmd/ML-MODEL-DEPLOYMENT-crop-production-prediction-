@@ -54,6 +54,12 @@ def init_db():
                 ok_rows     INTEGER NOT NULL,
                 created_at  TEXT NOT NULL
             )""")
+        # the table layout changed (state, district, weather, soil): an OLD predictions table
+        # (from the country+temperature-change version) is dropped and re-created. Users are kept.
+        cols = [r[1] for r in con.execute("PRAGMA table_info(predictions)").fetchall()]
+        if cols and "district" not in cols:
+            con.execute("DROP TABLE predictions")
+            con.execute("DELETE FROM uploads")
         con.execute("""
             CREATE TABLE IF NOT EXISTS predictions (
                 id                     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,14 +67,19 @@ def init_db():
                 upload_id              INTEGER REFERENCES uploads(id) ON DELETE CASCADE,  -- NULL for form
                 source                 TEXT NOT NULL CHECK (source IN ('form', 'csv')),
                 country                TEXT NOT NULL,
+                state                  TEXT NOT NULL,
+                district               TEXT NOT NULL,
                 crop                   TEXT NOT NULL,
                 year                   INTEGER NOT NULL,
                 area_harvested_ha      REAL NOT NULL,
-                temp_change_annual_c   REAL NOT NULL,
-                temp_change_djf_c      REAL NOT NULL,
-                temp_change_mam_c      REAL NOT NULL,
-                temp_change_jja_c      REAL NOT NULL,
-                temp_change_son_c      REAL NOT NULL,
+                annual_temp_c          REAL NOT NULL,
+                season_temp_c          REAL NOT NULL,
+                humidity_pct           REAL NOT NULL,
+                annual_rainfall_mm     REAL NOT NULL,
+                soil_type              TEXT NOT NULL,
+                soil_ph                REAL NOT NULL,
+                soil_oc_pct            REAL NOT NULL,
+                soil_n_kg_ha           REAL NOT NULL,
                 predicted_yield_t_ha   REAL NOT NULL,
                 estimated_production_t REAL NOT NULL,
                 created_at             TEXT NOT NULL
@@ -146,19 +157,33 @@ def add_upload(user_id, filename, total_rows, ok_rows):
         return cur.lastrowid
 
 
+PRED_COLS = ["country", "state", "district", "crop", "year", "area_harvested_ha",
+             "annual_temp_c", "season_temp_c", "humidity_pct", "annual_rainfall_mm",
+             "soil_type", "soil_ph", "soil_oc_pct", "soil_n_kg_ha",
+             "predicted_yield_t_ha", "estimated_production_t"]
+
+
+def _values(r):
+    """one row dict -> values in PRED_COLS order (numbers as numbers)"""
+    out = []
+    for c in PRED_COLS:
+        v = r[c]
+        if c == "year":
+            v = int(v)
+        elif c not in ("country", "state", "district", "crop", "soil_type"):
+            v = float(v)
+        out.append(v)
+    return out
+
+
 def add_predictions(rows, user_id, source, upload_id=None):
-    """rows = list of dicts with the input columns + predicted_yield_t_ha + estimated_production_t"""
+    """rows = list of dicts with every column in PRED_COLS (inputs resolved + the prediction)"""
+    names = ", ".join(PRED_COLS)
+    marks = ", ".join("?" * (len(PRED_COLS) + 4))
     with connect() as con:
-        con.executemany("""
-            INSERT INTO predictions (user_id, upload_id, source, country, crop, year, area_harvested_ha,
-                temp_change_annual_c, temp_change_djf_c, temp_change_mam_c, temp_change_jja_c,
-                temp_change_son_c, predicted_yield_t_ha, estimated_production_t, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            [(user_id, upload_id, source, r["country"], r["crop"], int(r["year"]), float(r["area_harvested_ha"]),
-              float(r["temp_change_annual_c"]), float(r["temp_change_djf_c"]), float(r["temp_change_mam_c"]),
-              float(r["temp_change_jja_c"]), float(r["temp_change_son_c"]),
-              float(r["predicted_yield_t_ha"]), float(r["estimated_production_t"]), now())
-             for r in rows])
+        con.executemany(
+            f"INSERT INTO predictions (user_id, upload_id, source, {names}, created_at) VALUES ({marks})",
+            [(user_id, upload_id, source, *_values(r), now()) for r in rows])
         return con.execute("SELECT last_insert_rowid()").fetchone()[0]   # id of the last row saved
 
 
@@ -205,18 +230,10 @@ def get_upload(upload_id):
 
 # ================= UPDATE =================
 def update_prediction(pred_id, r):
-    """r = new inputs + new predicted values"""
+    """r = new inputs (resolved) + new predicted values"""
+    sets = ", ".join(f"{c} = ?" for c in PRED_COLS)
     with connect() as con:
-        con.execute("""
-            UPDATE predictions SET country = ?, crop = ?, year = ?, area_harvested_ha = ?,
-                temp_change_annual_c = ?, temp_change_djf_c = ?, temp_change_mam_c = ?,
-                temp_change_jja_c = ?, temp_change_son_c = ?,
-                predicted_yield_t_ha = ?, estimated_production_t = ?
-            WHERE id = ?""",
-            (r["country"], r["crop"], int(r["year"]), float(r["area_harvested_ha"]),
-             float(r["temp_change_annual_c"]), float(r["temp_change_djf_c"]), float(r["temp_change_mam_c"]),
-             float(r["temp_change_jja_c"]), float(r["temp_change_son_c"]),
-             float(r["predicted_yield_t_ha"]), float(r["estimated_production_t"]), pred_id))
+        con.execute(f"UPDATE predictions SET {sets} WHERE id = ?", (*_values(r), pred_id))
 
 
 # ================= DELETE =================

@@ -2,8 +2,8 @@ fastapi
 uvicorn
 python-multipart
 pandas
-numpy==2.4.4
+numpy>=2.4
 joblib
-scikit-learn==1.9.0
+scikit-learn>=1.9,<1.10
 pytest
 httpx

@@ -3,7 +3,9 @@
 from pathlib import Path
 import io
 import sqlite3
+from typing import Optional
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, UploadFile, File, Depends
 from fastapi.responses import FileResponse
@@ -11,8 +13,8 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from src import db
-from src.ml import (predict_with_range, explain_one, model_info,
-                    INPUT_COLS, KNOWN_CROPS, KNOWN_COUNTRIES)
+from src.ml import (predict_with_range, explain_one, model_info, fill_inputs, valid_place,
+                    META, INPUT_COLS, OPTIONAL_COLS, KNOWN_CROPS, KNOWN_COUNTRIES)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -23,14 +25,20 @@ db.init_db()                      # creates the database + tables if they don't 
 # ---------- inputs ----------
 class CropInput(BaseModel):
     country: str
+    state: str
+    district: str
     crop: str
-    year: int = Field(ge=1961, le=2050)
+    year: int = Field(ge=2000, le=2050)
     area_harvested_ha: float = Field(gt=0)
-    temp_change_annual_c: float
-    temp_change_djf_c: float
-    temp_change_mam_c: float
-    temp_change_jja_c: float
-    temp_change_son_c: float
+    # OPTIONAL weather + soil. Leave empty: recorded values (years up to 2024) or
+    # projected values (later years, using the warming trend) are used automatically.
+    annual_temp_c: Optional[float] = Field(None, ge=-20, le=50)
+    season_temp_c: Optional[float] = Field(None, ge=-20, le=50, description="mean temperature of the 3-month growing season")
+    humidity_pct: Optional[float] = Field(None, ge=0, le=100)
+    annual_rainfall_mm: Optional[float] = Field(None, ge=0, le=6000)
+    soil_ph: Optional[float] = Field(None, ge=3, le=10)
+    soil_oc_pct: Optional[float] = Field(None, ge=0, le=10)
+    soil_n_kg_ha: Optional[float] = Field(None, ge=0, le=800)
 
 
 class Account(BaseModel):
@@ -71,22 +79,21 @@ def check_owner(row, user, what):
 
 
 def run_model(data: CropInput):
-    """check crop/country, predict, return one row with the answer added"""
-    if data.country not in KNOWN_COUNTRIES:
-        raise HTTPException(400, f"Unknown country: {data.country}")
-    if data.crop not in KNOWN_CROPS:
-        raise HTTPException(400, f"Unknown crop: {data.crop}")
-    row = data.model_dump()
+    """check the place/crop, fill in weather + soil, predict, return one row with the answer added"""
+    problem = valid_place(data.country, data.state, data.district, data.crop)
+    if problem:
+        raise HTTPException(400, f"{problem}: {data.country} / {data.state} / {data.district} / {data.crop}")
+    row = fill_inputs(pd.DataFrame([data.model_dump()])).to_dict("records")[0]
     pred, low, high, label = predict_with_range(pd.DataFrame([row]))
     pred = float(pred[0])
     row["predicted_yield_t_ha"] = round(pred, 3)
     row["estimated_production_t"] = round(pred * data.area_harvested_ha, 1)
-    # NEW: confidence range from the 100 trees + a reliability label
+    # confidence range from the 100 trees + a reliability label
     row["yield_low_t_ha"] = round(float(low[0]), 3)
     row["yield_high_t_ha"] = round(float(high[0]), 3)
     row["reliability"] = label[0]
-    # NEW: which inputs pushed the yield up or down
-    row["explanation"] = explain_one(data.model_dump())
+    # which inputs pushed the yield up or down
+    row["explanation"] = explain_one(row)
     return row
 
 
@@ -105,7 +112,8 @@ def health():
 
 @app.get("/options")
 def options():
-    return {"countries": KNOWN_COUNTRIES, "crops": KNOWN_CROPS}
+    # META = country > state > district > [crops]  (the page builds its dropdowns from it)
+    return {"countries": KNOWN_COUNTRIES, "crops": KNOWN_CROPS, "places": META}
 
 
 @app.get("/model-info")
@@ -167,18 +175,22 @@ async def upload_csv(file: UploadFile = File(...), user=Depends(current_user)):
     if missing:
         raise HTTPException(400, f"CSV is missing columns: {missing}")
 
-    df = df[INPUT_COLS].copy()
+    for c in OPTIONAL_COLS:                      # optional columns may be absent
+        if c not in df.columns:
+            df[c] = np.nan
+    df = df[INPUT_COLS + OPTIONAL_COLS].copy()
 
     # check every row; bad rows are reported, not predicted
-    num = INPUT_COLS[2:]
+    num = ["year", "area_harvested_ha"] + OPTIONAL_COLS
     df[num] = df[num].apply(pd.to_numeric, errors="coerce")
     problem = pd.Series("", index=df.index)
-    problem[~df["country"].isin(KNOWN_COUNTRIES)] = "unknown country"
-    problem[~df["crop"].isin(KNOWN_CROPS)] = "unknown crop"
-    problem[df[num].isna().any(axis=1)] = "missing or non-numeric value"
-    problem[df["area_harvested_ha"] <= 0] = "area must be > 0"
+    for i, r in df.iterrows():
+        problem[i] = valid_place(r["country"], r["state"], r["district"], r["crop"])
+    problem[(problem == "") & df[["year", "area_harvested_ha"]].isna().any(axis=1)] = "missing or non-numeric value"
+    problem[(problem == "") & ((df["year"] < 2000) | (df["year"] > 2050))] = "year must be 2000-2050"
+    problem[(problem == "") & (df["area_harvested_ha"] <= 0)] = "area must be > 0"
 
-    good = df[problem == ""].copy()
+    good = fill_inputs(df[problem == ""])
     if len(good) > 0:
         pred, low, high, label = predict_with_range(good)
         good["predicted_yield_t_ha"] = pred.round(3)

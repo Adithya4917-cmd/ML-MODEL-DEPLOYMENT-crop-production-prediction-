@@ -1,55 +1,37 @@
 {
-  "test_years": "2015-2024",
-  "train_years": "1961-2014",
+  "train_years": "2000-2018",
+  "test_years": "2019-2024",
   "comparison": [
     {
-      "model": "Random Forest",
-      "MAE": 2.011,
-      "RMSE": 3.78,
-      "R2": 0.927
+      "model": "Random Forest + year trend (used)",
+      "MAE": 0.734,
+      "RMSE": 2.017,
+      "R2": 0.986
     },
     {
-      "model": "Decision Tree",
-      "MAE": 1.843,
-      "RMSE": 3.991,
-      "R2": 0.919
+      "model": "Gradient Boosting + year trend",
+      "MAE": 0.69,
+      "RMSE": 1.918,
+      "R2": 0.988
     },
     {
-      "model": "Gradient Boosting",
-      "MAE": 2.213,
-      "RMSE": 4.405,
-      "R2": 0.901
+      "model": "Decision Tree + year trend",
+      "MAE": 0.912,
+      "RMSE": 2.39,
+      "R2": 0.981
     },
     {
-      "model": "Polynomial Regression",
-      "MAE": 3.466,
-      "RMSE": 6.283,
-      "R2": 0.799
+      "model": "Random Forest, year as plain input (old way)",
+      "MAE": 0.989,
+      "RMSE": 2.417,
+      "R2": 0.98
     },
     {
-      "model": "Baseline",
-      "MAE": 4.303,
-      "RMSE": 8.044,
-      "R2": 0.671
+      "model": "Baseline (mean yield of country + crop)",
+      "MAE": 2.463,
+      "RMSE": 5.76,
+      "R2": 0.889
     }
   ],
-  "by_country": {
-    "China": {
-      "MAE": 1.891,
-      "median_pct_err": 8.9,
-      "R2": 0.942
-    },
-    "India": {
-      "MAE": 2.191,
-      "median_pct_err": 18.0,
-      "R2": 0.888
-    }
-  },
-  "range_coverage_pct": 46.9,
-  "median_pct_err_by_reliability": {
-    "High": 7.1,
-    "Medium": 16.0,
-    "Low": 29.3
-  },
-  "note": "Tested on unseen years 2015-2024 after training on 1961-2014. Median error: High 7.1%, Medium 16.0%, Low 29.3%. The real yield fell inside the trees' range 47% of the time."
+  "note": "Trained on 2000-2018, tested on the unseen years 2019-2024. Median error by reliability label: {'High': '5%', 'Medium': '8%', 'Low': '17%'}. The real yield fell inside the trees' range 77% of the time, so the range is the trees' spread, not a guarantee. The data is synthetic (generated from agronomic rules), so treat the numbers as a demo."
 }

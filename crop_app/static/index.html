@@ -40,7 +40,7 @@
 
   /* ---------- form ---------- */
   .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
-  .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; align-items: end; }
   @media (max-width: 640px) { .grid, .grid-5 { grid-template-columns: 1fr 1fr; } }
   label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); }
   input, select { display: block; width: 100%; margin-top: 5px; padding: 10px 12px; font: inherit; font-size: 15px;
@@ -171,12 +171,13 @@
         <button id="logoutBtn" type="button">Log out</button></div>
     </div>
     <h1>🌾 Crop Yield Predictor</h1>
-    <p>Estimate how many tonnes per hectare a crop will yield, from the country, crop, year, harvested area and temperature change.</p>
+    <p>Estimate how many tonnes per hectare a crop will yield, from the country, state, district, crop, harvest year and area. Weather and soil are filled in automatically (or type your own).</p>
     <div class="chips">
-      <span class="chip">Model: <b>Random Forest</b></span>
+      <span class="chip">Model: <b>Random Forest + year trend</b></span>
       <span class="chip">Countries: <b id="nCountries">–</b></span>
+      <span class="chip">States / provinces: <b id="nStates">–</b></span>
       <span class="chip">Crops: <b id="nCrops">–</b></span>
-      <span class="chip">Data: <b>FAOSTAT 1961–2024</b></span>
+      <span class="chip">Data: <b>synthetic demo 2000–2024</b></span>
     </div>
   </div>
 </header>
@@ -207,27 +208,32 @@
     <section class="card">
       <div class="card-head">
         <div class="step">1</div>
-        <div><h2>Single prediction</h2><p class="sub">Choose a country and crop, then predict.</p></div>
+        <div><h2>Single prediction</h2><p class="sub">Choose the place and crop, then predict.</p></div>
       </div>
       <form id="form">
         <div class="grid">
           <label>Country <select id="country" required></select></label>
+          <label>State / province <select id="state" required></select></label>
+          <label>District <select id="district" required></select></label>
           <label>Crop <select id="crop" required></select></label>
-          <label>Year <input id="year" type="number" value="2025" min="1961" max="2050" required></label>
+          <label>Harvest year <input id="year" type="number" value="2030" min="2000" max="2050" required></label>
           <label>Area harvested (hectares)
-            <input id="area_harvested_ha" type="number" value="47000000" min="1" step="any" required>
+            <input id="area_harvested_ha" type="number" value="100000" min="1" step="any" required>
           </label>
         </div>
-        <p class="hint">Use a realistic area for the crop. The model uses area as a clue (e.g. India rice ≈ 47,000,000 ha).</p>
+        <p class="hint">Any year from 2000 to 2050. Up to 2024 the recorded weather is used; later years use projected weather (warming trend), so the prediction changes with the year.</p>
         <fieldset>
-          <legend>Temperature change vs 1951–1980 (°C)</legend>
+          <legend>Weather and soil (optional: leave blank to fill in automatically)</legend>
           <div class="grid-5">
-            <label>Annual <input id="temp_change_annual_c" type="number" step="any" value="1.2" required></label>
-            <label>Dec–Feb <input id="temp_change_djf_c" type="number" step="any" value="1.0" required></label>
-            <label>Mar–May <input id="temp_change_mam_c" type="number" step="any" value="1.3" required></label>
-            <label>Jun–Aug <input id="temp_change_jja_c" type="number" step="any" value="1.0" required></label>
-            <label>Sep–Nov <input id="temp_change_son_c" type="number" step="any" value="1.2" required></label>
+            <label>Annual temp (°C) <input id="annual_temp_c" type="number" step="any" placeholder="auto"></label>
+            <label>3-month season temp (°C) <input id="season_temp_c" type="number" step="any" placeholder="auto"></label>
+            <label>Humidity (%) <input id="humidity_pct" type="number" step="any" placeholder="auto"></label>
+            <label>Annual rainfall (mm) <input id="annual_rainfall_mm" type="number" step="any" placeholder="auto"></label>
+            <label>Soil pH <input id="soil_ph" type="number" step="any" placeholder="auto"></label>
+            <label>Soil organic carbon (%) <input id="soil_oc_pct" type="number" step="any" placeholder="auto"></label>
+            <label>Soil nitrogen (kg/ha) <input id="soil_n_kg_ha" type="number" step="any" placeholder="auto"></label>
           </div>
+          <p class="hint">Season temp = average temperature of the 3 months the crop grows.</p>
         </fieldset>
         <div id="editNote" class="editing hidden"></div>
         <div class="actions">
@@ -256,6 +262,7 @@
           <div class="stat"><span>Estimated production</span><b id="rProd">–</b></div>
           <div class="stat"><span>Area used</span><b id="rArea">–</b></div>
         </div>
+        <p class="note" id="rUsed"></p>
         <div class="range">
           <div><span>Trees' range (middle 80% of the 100 trees' answers)</span><b id="rRange">–</b></div>
           <div><span>Reliability</span><b id="rRel" class="badge">–</b></div>
@@ -265,7 +272,7 @@
           <p class="hint" id="rBase"></p>
           <div id="rWhy"></div>
         </div>
-        <p class="note">Estimate from a Random Forest model trained on past FAOSTAT data. A Low reliability means the trees disagree: treat that number with care.</p>
+        <p class="note">Estimate from a Random Forest + year-trend model trained on a synthetic demo dataset. A Low reliability means the trees disagree: treat that number with care.</p>
       </div>
     </section>
   </div>
@@ -292,7 +299,7 @@
       <div><strong>Click to choose a CSV</strong> or drag it here</div>
       <div class="file-name" id="fileName"></div>
     </label>
-    <code class="cols">Required columns: country, crop, year, area_harvested_ha, temp_change_annual_c, temp_change_djf_c, temp_change_mam_c, temp_change_jja_c, temp_change_son_c</code>
+    <code class="cols">Required columns: country, state, district, crop, year, area_harvested_ha. Optional (blank = automatic): annual_temp_c, season_temp_c, humidity_pct, annual_rainfall_mm, soil_ph, soil_oc_pct, soil_n_kg_ha</code>
     <div class="actions">
       <button id="uploadBtn" class="btn-primary"><span class="spinner"></span>Upload &amp; predict</button>
       <button id="sampleBtn" class="btn-ghost" type="button">⬇ Download sample CSV</button>
@@ -340,8 +347,10 @@
 <footer>Crop Yield Predictor · FastAPI + scikit-learn · <a href="/docs">API docs</a></footer>
 
 <script>
-const FIELDS = ["year", "area_harvested_ha", "temp_change_annual_c", "temp_change_djf_c",
-                "temp_change_mam_c", "temp_change_jja_c", "temp_change_son_c"];
+const FIELDS = ["year", "area_harvested_ha"];
+const OPTIONAL = ["annual_temp_c", "season_temp_c", "humidity_pct", "annual_rainfall_mm",
+                  "soil_ph", "soil_oc_pct", "soil_n_kg_ha"];
+let PLACES = {};          // country > state > district > [crops]
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 0) => Number(n).toLocaleString("en-IN", { maximumFractionDigits: d });
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -450,15 +459,33 @@ async function checkLogin() {
   if (res.ok) enterApp(await res.json());
 }
 
-// ---------- fill dropdowns from /options ----------
+// ---------- fill dropdowns from /options (country > state > district > crop) ----------
+const fillSelect = (id, items, keep) => {
+  $(id).innerHTML = items.map(c => `<option>${esc(c)}</option>`).join("");
+  if (keep && items.includes(keep)) $(id).value = keep;
+};
+function cascade(level) {
+  if (level <= 0) fillSelect("state", Object.keys(PLACES[$("country").value]), $("state").value);
+  if (level <= 1) fillSelect("district", Object.keys(PLACES[$("country").value][$("state").value]), $("district").value);
+  fillSelect("crop", PLACES[$("country").value][$("state").value][$("district").value], $("crop").value);
+}
+function setPlace(country, state, district, crop) {
+  $("country").value = country; cascade(0);
+  $("state").value = state; cascade(1);
+  $("district").value = district; cascade(2);
+  $("crop").value = crop;
+}
 async function loadOptions() {
   const res = await fetch("/options");
   const data = await res.json();
-  $("country").innerHTML = data.countries.map(c => `<option>${esc(c)}</option>`).join("");
-  $("crop").innerHTML = data.crops.map(c => `<option>${esc(c)}</option>`).join("");
-  if (data.countries.includes("India")) $("country").value = "India";
-  if (data.crops.includes("Rice")) $("crop").value = "Rice";
+  PLACES = data.places;
+  fillSelect("country", data.countries);
+  setPlace("India", "Punjab", "Ludhiana", "Wheat");
+  $("country").addEventListener("change", () => cascade(0));
+  $("state").addEventListener("change", () => cascade(1));
+  $("district").addEventListener("change", () => cascade(2));
   $("nCountries").textContent = data.countries.length;
+  $("nStates").textContent = data.countries.reduce((n, c) => n + Object.keys(PLACES[c]).length, 0);
   $("nCrops").textContent = data.crops.length;
 }
 
@@ -466,8 +493,10 @@ async function loadOptions() {
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   hide($("predictMsg"));
-  const body = { country: $("country").value, crop: $("crop").value };
+  const body = { country: $("country").value, state: $("state").value,
+                 district: $("district").value, crop: $("crop").value };
   FIELDS.forEach(f => body[f] = Number($(f).value));
+  OPTIONAL.forEach(f => { if ($(f).value !== "") body[f] = Number($(f).value); });   // blank = automatic
 
   busy($("predictBtn"), true);
   const res = await api(editId ? `/predictions/${editId}` : "/predict", {
@@ -483,7 +512,8 @@ $("form").addEventListener("submit", async (e) => {
   cancelEdit();
   $("empty").style.display = "none";
   $("result").classList.add("show");
-  $("rTitle").textContent = `${r.crop} · ${r.country} · ${r.year}`;
+  $("rTitle").textContent = `${r.crop} · ${r.district}, ${r.state}, ${r.country} · ${r.year}`;
+  $("rUsed").innerHTML = `<b>Weather &amp; soil used (${esc(r.weather_source)}):</b> annual ${fmt(r.annual_temp_c, 1)} °C · season ${fmt(r.season_temp_c, 1)} °C · humidity ${fmt(r.humidity_pct, 0)}% · rain ${fmt(r.annual_rainfall_mm)} mm · ${esc(r.soil_type)} soil, pH ${fmt(r.soil_ph, 1)}, organic C ${fmt(r.soil_oc_pct, 2)}%, N ${fmt(r.soil_n_kg_ha)} kg/ha`;
   $("rYield").textContent = fmt(r.predicted_yield_t_ha, 2);
   $("rProd").textContent = `${fmt(r.estimated_production_t)} t`;
   $("rArea").textContent = `${fmt(r.area_harvested_ha)} ha`;
@@ -510,19 +540,21 @@ function showExplanation(ex) {
   }).join("");
 }
 
-const NICE = { log_area: "Area harvested (log)", year: "Year", temp_change_annual_c: "Temp. change, annual",
-  temp_change_djf_c: "Temp. change, Dec–Feb", temp_change_mam_c: "Temp. change, Mar–May",
-  temp_change_jja_c: "Temp. change, Jun–Aug", temp_change_son_c: "Temp. change, Sep–Nov" };
-const niceName = (c) => NICE[c] || c.replace(/^crop_/, "Crop: ").replace(/^country_/, "Country: ");
+const NICE = { annual_temp_c: "Annual temperature", season_temp_c: "3-month season temperature",
+  humidity_pct: "Humidity", annual_rainfall_mm: "Annual rainfall", soil_ph: "Soil pH",
+  soil_oc_pct: "Soil organic carbon", soil_n_kg_ha: "Soil nitrogen" };
+const niceName = (c) => NICE[c] || c.replace(/^crop_/, "Crop: ").replace(/^country_/, "Country: ")
+                                     .replace(/^state_/, "State: ").replace(/^soil_type_/, "Soil type: ");
 
 // "How the model decides": model facts, top features and (if trained) test metrics
 async function loadModelInfo() {
   const res = await fetch("/model-info");
   if (!res.ok) return;
   const m = await res.json();
-  $("modelSub").textContent = `${m.model} · ${m.trees} trees · ${m.features} input columns · ${m.crops} crops · ${m.countries.join(", ")}`;
+  $("modelSub").textContent = `${m.model} + year trend · ${m.trees} trees · ${m.features} input columns · ${m.states} states/provinces · ${m.crops} crops · ${m.countries.join(", ")}`;
   const top = Math.max(...m.top_features.map(f => f.importance));
-  let html = "<p class='hint' style='margin:0 0 8px'>Most important inputs (share of all the trees' decisions):</p>" +
+  let html = "<p class='hint' style='margin:0 0 12px'><b>How the year works:</b> a straight-line trend per country and crop (technology and management getting better) handles the harvest year, so 2024, 2030 and 2040 give different answers. The forest only learns what the trend cannot explain, from weather, soil, state and crop.</p>" +
+    "<p class='hint' style='margin:0 0 8px'>Most important inputs (share of all the trees' decisions):</p>" +
     m.top_features.map(f => `<div class="imp-row"><span>${esc(niceName(f.feature))}</span>
       <div class="imp-track"><div class="imp-bar" style="width:${f.importance / top * 100}%"></div></div>
       <span class="bar-val">${fmt(f.importance * 100, 1)}%</span></div>`).join("");
@@ -542,10 +574,11 @@ function startEdit(id) {
   const r = historyRows.find(h => h.id === id);
   if (!r) return;
   editId = id;
-  $("country").value = r.country; $("crop").value = r.crop;
+  setPlace(r.country, r.state, r.district, r.crop);
   FIELDS.forEach(f => $(f).value = r[f]);
+  OPTIONAL.forEach(f => $(f).value = "");        // blank = weather and soil are filled in again for the new year
   $("predictBtnText").textContent = `Update prediction #${id}`;
-  $("editNote").textContent = `Editing prediction #${id}. Change the values and press Update: the model predicts again and the row is updated in the database.`;
+  $("editNote").textContent = `Editing prediction #${id}. Change the values and press Update: weather and soil are filled in again, the model predicts again and the row is updated in the database.`;
   $("editNote").classList.remove("hidden");
   $("cancelEditBtn").classList.remove("hidden");
   window.scrollTo({ top: $("form").getBoundingClientRect().top + window.scrollY - 90, behavior: "smooth" });
@@ -593,7 +626,8 @@ $("uploadBtn").addEventListener("click", async () => {
     show($("uploadErrors"), `Skipped ${d.errors.length} rows: ${first}${more}`, "warn");
   }
   $("uploadTable").innerHTML = makeTable(d.results, [
-    { key: "country", label: "Country" }, { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
+    { key: "country", label: "Country" }, { key: "state", label: "State" }, { key: "district", label: "District" },
+    { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
     { key: "area_harvested_ha", label: "Area (ha)", num: true },
     { key: "predicted_yield_t_ha", label: "Yield (t/ha)", num: true, dec: 3 },
     { key: "yield_low_t_ha", label: "Low", num: true, dec: 2 },
@@ -606,11 +640,11 @@ $("uploadBtn").addEventListener("click", async () => {
 
 // sample CSV made in the browser, so there is nothing extra on the server
 $("sampleBtn").addEventListener("click", () => {
-  const csv = "country,crop,year,area_harvested_ha,temp_change_annual_c,temp_change_djf_c,temp_change_mam_c,temp_change_jja_c,temp_change_son_c\n" +
-              "India,Rice,2024,47000000,1.0,1.0,1.0,0.8,1.1\n" +
-              "India,Wheat,2024,31800000,1.0,1.0,1.0,0.8,1.1\n" +
-              "China,Maize (corn),2024,44700000,2.3,1.7,2.7,2.1,2.6\n" +
-              "China,Potatoes,2024,4300000,2.3,1.7,2.7,2.1,2.6\n";
+  const csv = "country,state,district,crop,year,area_harvested_ha,annual_temp_c,season_temp_c,humidity_pct,annual_rainfall_mm,soil_ph,soil_oc_pct,soil_n_kg_ha\n" +
+              "India,Punjab,Ludhiana,Wheat,2030,105000,,,,,,,\n" +
+              "India,Telangana,Warangal,Rice,2030,82000,,,,,,,\n" +
+              "China,Henan,Zhoukou,Wheat,2030,190000,,,,,,,\n" +
+              "China,Heilongjiang,Harbin,Maize,2035,240000,,,,,,,\n";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = "sample_input.csv";
@@ -625,7 +659,8 @@ async function loadHistory() {
   $("historyCount").textContent = historyRows.length ? `${historyRows.length} most recent` : "";
   const cols = [
     { key: "id", label: "#" }, { key: "created_at", label: "Time" }, { key: "source", label: "Source" },
-    { key: "country", label: "Country" }, { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
+    { key: "country", label: "Country" }, { key: "state", label: "State" }, { key: "district", label: "District" },
+    { key: "crop", label: "Crop" }, { key: "year", label: "Year" },
     { key: "area_harvested_ha", label: "Area (ha)", num: true },
     { key: "predicted_yield_t_ha", label: "Yield (t/ha)", num: true, dec: 3 },
   ];
